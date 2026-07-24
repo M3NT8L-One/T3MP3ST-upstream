@@ -56,6 +56,8 @@ describe('local API authorization hardening invariants', () => {
     expect(hardening).toContain('Permissions-Policy');
     expect(hardening).toContain('Content-Security-Policy');
     expect(hardening).toContain('frame-ancestors');
+    expect(hardening).toContain('https://openrouter.ai');
+    expect(hardening).toContain('https://api.venice.ai');
   });
 
   it('server mission/general routes default to the configured LLM instead of hardcoded OpenRouter', () => {

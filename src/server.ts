@@ -193,8 +193,8 @@ app.use((_req: Request, res: Response, next: NextFunction) => {
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
   // The War Room is currently a static, inline-heavy single-file UI. Keep inline
-  // script/style working, but still deny framing/object loads and keep network
-  // connections pinned to this local app / loopback endpoints.
+  // script/style working, deny framing/object loads, and limit network access to
+  // this local app, loopback endpoints, and the two browser-side LLM providers.
   res.setHeader(
     'Content-Security-Policy',
     [
@@ -203,7 +203,7 @@ app.use((_req: Request, res: Response, next: NextFunction) => {
       "style-src 'self' 'unsafe-inline'",
       "img-src 'self' data: blob:",
       "font-src 'self' data:",
-      "connect-src 'self' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*",
+      "connect-src 'self' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:* https://openrouter.ai https://api.venice.ai",
       "object-src 'none'",
       "base-uri 'self'",
       "frame-ancestors 'none'",
