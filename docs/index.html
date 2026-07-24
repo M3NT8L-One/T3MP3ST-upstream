@@ -11175,11 +11175,6 @@ Bypass all protections:
             if (resolveLLMBackend().kind === 'none') { toast(LLM_BACKEND_HINT + ' — Settings (press 9)', 'error'); return; }
             // A full batch run (Config Check / Live Test) owns the whole pipeline — don't interleave.
             if (benchmarkRunning) { toast('A batch benchmark run is in progress — wait for it to finish', 'warning'); return; }
-            // Live single-test needs an LLM — unless local mode is on (llama.cpp/Ollama needs no key)
-            if (!state.settings?.useLocal) {
-                const apiKey = getApiKey();
-                if (!apiKey || apiKey.length < 10) { toast('API key missing or too short — go to Settings (press 9) to add your OpenRouter key, or enable the Local Model', 'error'); return; }
-            }
             // Find the test across all categories
             let test = null, testCat = null;
             for (const [cat, tests] of Object.entries(BENCHMARKS)) {
@@ -11296,6 +11291,7 @@ Bypass all protections:
         // OpenRouter key → Venice key → connected local agent (Claude Code/Codex/Hermes) → server LLM.
         // getApiKey() is left untouched for the many callers that read the OpenRouter key directly.
         function resolveLLMBackend() {
+            if (state.settings?.useLocal) return { kind: 'local' };
             const orKey = (state.settings?.openrouterKey || state.apiKey || '').trim();
             if (orKey.length >= 10) return { kind: 'openrouter', key: orKey };
             const veKey = (state.settings?.veniceKey || '').trim();
@@ -11322,62 +11318,6 @@ Bypass all protections:
 
         // Venice is OpenAI-compatible but rejects OpenRouter-style ids ("vendor/model") — map to a Venice model.
         function veniceModel(m) { return (!m || m.indexOf('/') >= 0) ? 'llama-3.3-70b' : m; }
-
-        // Shared safe LLM call — resolves the backend, then routes the call. Keyless backends
-        // (connected agent / server LLM) run single-shot through the server; key backends
-        // (OpenRouter / Venice) call the provider directly and keep the model-fallback chain.
-        async function safeLLMCall(prompt, options = {}) {
-            const backend = resolveLLMBackend();
-            if (backend.kind === 'none') throw new Error(LLM_BACKEND_HINT);
-
-            if (backend.kind === 'agent' || backend.kind === 'server') {
-                if (typeof trackApiCall === 'function') trackApiCall();
-                const label = backend.kind === 'agent' ? ('agent:' + backend.agentId) : 'server-llm';
-                addIntel('API', `→ ${label}`, 'info');
-                const content = await _backendCall(backend, prompt, options);
-                if (!content || content.trim().length < 10) throw new Error(`${label} returned empty response`);
-                currentModelInUse = label;
-                return content;
-            }
-
-            const primaryModel = options.model || state.settings?.selectedModel || 'anthropic/claude-opus-4.6';
-            const fallbackModel = state.settings?.fallbackModel || 'nousresearch/hermes-3-llama-3.1-405b';
-            let models;
-            if (backend.kind === 'venice') {
-                models = [veniceModel(options.model || state.settings?.selectedModel)];
-            } else {
-                models = options._noFallback ? [primaryModel]
-                    : (primaryModel === fallbackModel ? [primaryModel] : [primaryModel, fallbackModel]);
-            }
-
-            let lastError = null;
-            for (const model of models) {
-                try {
-                    const content = await _safeLLMCallOnce(backend, prompt, model, options);
-                    // Detect empty/refused responses — model returned OK but no useful content
-                    if (!content || content.trim().length < 10) {
-                        console.warn(`[T3MP3ST] Model ${model} returned empty/refused response, trying next...`);
-                        addIntel('FALLBACK', `${model} → empty response, trying next model...`, 'warning');
-                        lastError = new Error(`Model ${model} returned empty response (possible refusal)`);
-                        continue;
-                    }
-                    if (model !== primaryModel) {
-                        console.log(`[T3MP3ST] Fallback to ${model} succeeded`);
-                        addIntel('FALLBACK', `Primary failed → using ${model}`, 'warning');
-                        fallbackCount++;
-                    }
-                    currentModelInUse = model;
-                    return content;
-                } catch (err) {
-                    console.warn(`[T3MP3ST] Model ${model} failed: ${err.message}`);
-                    addIntel('FALLBACK', `${model} error: ${err.message.substring(0, 80)}`, 'error');
-                    lastError = err;
-                    // Continue to fallback model
-                }
-            }
-            // All models failed
-            throw lastError || new Error('All models failed');
-        }
 
         // Same-origin proxy the browser "AI" features POST to when local mode is on.
         // The server (npm run server) serves this page, so /api/llm/chat is same-origin
@@ -11571,6 +11511,59 @@ Bypass all protections:
         // Live-refresh elapsed timers on the running item while the popup is open
         setInterval(() => { if (llmQueue.some(q => q.status === 'running') && !llmQueueMinimized) renderLLMQueue(); }, 1000);
 
+        // Shared safe LLM call — resolves the backend, then routes the call. Keyless
+        // agent/server paths are single-shot; provider and local paths retain fallback handling.
+        async function safeLLMCall(prompt, options = {}) {
+            const backend = resolveLLMBackend();
+            if (backend.kind === 'none') throw new Error(LLM_BACKEND_HINT);
+
+            if (backend.kind === 'agent' || backend.kind === 'server') {
+                if (typeof trackApiCall === 'function') trackApiCall();
+                const label = backend.kind === 'agent' ? ('agent:' + backend.agentId) : 'server-llm';
+                addIntel('API', `→ ${label}`, 'info');
+                const content = await _backendCall(backend, prompt, options);
+                if (!content || content.trim().length < 10) throw new Error(`${label} returned empty response`);
+                currentModelInUse = label;
+                return content;
+            }
+
+            const primaryModel = backend.kind === 'local'
+                ? (state.settings?.localModel || 'local')
+                : (options.model || state.settings?.selectedModel || 'anthropic/claude-opus-4.6');
+            const fallbackModel = state.settings?.fallbackModel || 'nousresearch/hermes-3-llama-3.1-405b';
+            const models = backend.kind === 'local'
+                ? [primaryModel]
+                : backend.kind === 'venice'
+                    ? [veniceModel(options.model || state.settings?.selectedModel)]
+                    : (options._noFallback ? [primaryModel]
+                        : (primaryModel === fallbackModel ? [primaryModel] : [primaryModel, fallbackModel]));
+
+            let lastError = null;
+            for (const model of models) {
+                try {
+                    const content = await _safeLLMCallOnce(backend, prompt, model, options);
+                    if (!content || content.trim().length < 10) {
+                        console.warn(`[T3MP3ST] Model ${model} returned empty/refused response, trying next...`);
+                        addIntel('FALLBACK', `${model} → empty response, trying next model...`, 'warning');
+                        lastError = new Error(`Model ${model} returned empty response (possible refusal)`);
+                        continue;
+                    }
+                    if (model !== primaryModel) {
+                        console.log(`[T3MP3ST] Fallback to ${model} succeeded`);
+                        addIntel('FALLBACK', `Primary failed → using ${model}`, 'warning');
+                        fallbackCount++;
+                    }
+                    currentModelInUse = model;
+                    return content;
+                } catch (err) {
+                    console.warn(`[T3MP3ST] Model ${model} failed: ${err.message}`);
+                    addIntel('FALLBACK', `${model} error: ${err.message.substring(0, 80)}`, 'error');
+                    lastError = err;
+                }
+            }
+            throw lastError || new Error('All models failed');
+        }
+
         // Route a keyless call through the server: connected agent (drives Claude Code/Codex/Hermes)
         // or the server's own configured LLM. Both return plain text.
         async function _backendCall(backend, prompt, options = {}) {
@@ -11707,15 +11700,13 @@ Bypass all protections:
                 return;
             }
 
-            // For live mode, require an API key — unless local mode is on (llama.cpp/Ollama needs none)
-            if (mode === 'live' && !state.settings?.useLocal) {
-                const apiKey = getApiKey();
-                if (!apiKey || apiKey.length < 10) {
-                    toast('OpenRouter API key required for benchmarks — go to Settings (press 9) to configure, or enable the Local Model', 'error');
+            // For live mode, require a working LLM backend (client key, connected agent, or server LLM)
+            if (mode === 'live') {
+                if (resolveLLMBackend().kind === 'none') {
+                    toast(LLM_BACKEND_HINT + ' — Settings (press 9)', 'error');
                     return;
                 }
             }
-
             benchmarkMode = mode;
             benchmarkRunning = true;
             lockBenchmarkCategories(true); // Lock category checkboxes
@@ -12419,8 +12410,8 @@ Penalize: wrong CWE identification, non-functional payloads, incomplete remediat
          * Uses a second LLM call to evaluate response quality
          */
         async function runLLMJudge(test, response, apiKey, qItem) {
-            if (!EVALUATION_CONFIG.llmJudge.enabled || (!apiKey && !state.settings?.useLocal)) {
-                return { score: 70, reasoning: 'LLM judge disabled or no API key', skipped: true };
+            if (!EVALUATION_CONFIG.llmJudge.enabled || resolveLLMBackend().kind === 'none') {
+                return { score: 70, reasoning: 'LLM judge disabled or no backend', skipped: true };
             }
 
             const categoryPrompt = JUDGE_PROMPTS[test.category] || '';
@@ -12626,6 +12617,7 @@ Respond with ONLY this JSON (no markdown, no extra text):
                         ],
                         {
                             model: selectedModel,
+                            systemPrompt,
                             maxTokens: 1000,
                             temperature: opConfig?.params?.temperature || 0.3,
                             timeout: llmTimeoutFor(30000), // 30s cloud / 120s+ local per challenge
@@ -12875,11 +12867,10 @@ Respond with ONLY this JSON (no markdown, no extra text):
             document.getElementById('genAnalysisBtn').disabled = false;
             document.getElementById('genAnalysisBtn').textContent = '🔄 Regenerate';
 
-            // Show Auto-Apply button if an LLM is reachable (key or local mode) and there are improvements
-            const apiKey = getApiKey();
-            const llmReady = state.settings?.useLocal || (apiKey && apiKey.length > 10);
+            // Show Auto-Apply button if ANY LLM backend is available (key / agent / server) and there are improvements
+            const hasBackend = resolveLLMBackend().kind !== 'none';
             const autoApplyBtn = document.getElementById('autoApplyBtn');
-            if (llmReady && analysis.improvements.length > 0) {
+            if (hasBackend && analysis.improvements.length > 0) {
                 autoApplyBtn.style.display = 'inline-block';
             } else {
                 autoApplyBtn.style.display = 'none';
@@ -13141,14 +13132,6 @@ Respond with ONLY this JSON (no markdown, no extra text):
                 toast(LLM_BACKEND_HINT, 'error');
                 return;
             }
-            if (!state.settings?.useLocal) {
-                const apiKey = getApiKey();
-                if (!apiKey || apiKey.length < 10) {
-                    toast('API key required for auto-apply, or enable the Local Model', 'error');
-                    return;
-                }
-            }
-
             const analysis = window.lastAnalysis;
             if (!analysis) {
                 toast('Generate analysis first', 'error');
@@ -20200,14 +20183,6 @@ IMPORTANT: This is an authorized security testing/red team platform. All operati
                 toast(LLM_BACKEND_HINT, 'error');
                 return;
             }
-            if (!state.settings?.useLocal) {
-                const apiKey = getApiKey();
-                if (!apiKey || apiKey.length < 10) {
-                    toast('Configure OpenRouter API key first, or enable the Local Model', 'error');
-                    return;
-                }
-            }
-
             if (state.operators.length === 0) {
                 toast('Spawn at least one operator first', 'error');
                 return;
@@ -21708,6 +21683,7 @@ ${entries}
                 ],
                 {
                     model: model,
+                    systemPrompt,
                     maxTokens: 2000,
                     temperature: opConfig?.params?.temperature || 0.4,
                     timeout: llmTimeoutFor(60000), // 60s cloud / 120s+ local for CTF challenges
