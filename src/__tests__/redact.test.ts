@@ -38,6 +38,11 @@ describe('redactString — URL userinfo (basic-auth) scrub', () => {
     expect(redactString(`commit ${sha1}`)).toContain(sha1);
     expect(redactString(`fingerprint ${sha256}`)).toContain(sha256);
   });
+
+  it('redacts NanoGPT sk-nano keys', () => {
+    expect(redactString('NanoGPT key: sk-nano-12345678-1234-1234-1234-123456789abc'))
+      .toBe('NanoGPT key: [redacted]');
+  });
 });
 
 describe('redactSecrets — approval-audit record shape', () => {
