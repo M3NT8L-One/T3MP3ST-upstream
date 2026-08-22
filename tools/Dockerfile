@@ -14,8 +14,7 @@
 FROM kalilinux/kali-rolling
 
 ENV DEBIAN_FRONTEND=noninteractive \
-    PIP_BREAK_SYSTEM_PACKAGES=1 \
-    PATH="/root/go/bin:/root/.foundry/bin:${PATH}"
+    PIP_BREAK_SYSTEM_PACKAGES=1
 
 # ── apt: reverse/crypto/pwn + web/recon + osint, plus build deps for the pip layer ──
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -51,6 +50,8 @@ RUN pip3 install --no-cache-dir pipx \
 
 # ── release binaries: ProjectDiscovery suite + dalfox (not in stock Kali apt) ──
 # Keep the image linux/amd64 while avoiding the amd64 Go compiler under QEMU on arm64 Macs.
+# Release installs also sidestep `go install` refusing to overwrite the Python httpx
+# console script that the pip layer already placed in /usr/local/bin.
 COPY install-release-tools.py /usr/local/bin/install-release-tools.py
 RUN python3 /usr/local/bin/install-release-tools.py
 
@@ -58,7 +59,8 @@ RUN python3 /usr/local/bin/install-release-tools.py
 RUN apt-get update && apt-get install -y --no-install-recommends nodejs npm && \
     npm install -g solhint && \
     rm -rf /var/lib/apt/lists/* /root/.npm
-RUN curl -L https://foundry.paradigm.xyz | bash && /root/.foundry/bin/foundryup || \
+RUN curl -L https://foundry.paradigm.xyz | bash && /root/.foundry/bin/foundryup && \
+    cp /root/.foundry/bin/forge /root/.foundry/bin/cast /root/.foundry/bin/anvil /usr/local/bin/ 2>/dev/null || \
     echo "foundry install skipped (offline build) — re-run foundryup later"
 
 # nuclei templates (best-effort; the scan still runs without a fresh pull)
@@ -84,5 +86,11 @@ RUN set -eux; \
       /opt/pipx/venvs/mythril/bin/python -m pip install --no-cache-dir 'setuptools<81'; \
     fi
 
+# Kali already defines the operator group; attach the runtime user to it.
+RUN useradd --gid operator --create-home --shell /bin/bash operator \
+ && mkdir -p /work \
+ && chown operator:operator /work
+
+USER operator
 WORKDIR /work
 CMD ["bash"]

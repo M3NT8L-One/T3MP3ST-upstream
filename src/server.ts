@@ -194,7 +194,7 @@ app.use((_req: Request, res: Response, next: NextFunction) => {
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
   // The War Room is currently a static, inline-heavy single-file UI. Keep inline
   // script/style working, deny framing/object loads, and limit network access to
-  // this local app, loopback endpoints, and the two browser-side LLM providers.
+  // this local app, loopback endpoints, and the browser-side LLM providers.
   res.setHeader(
     'Content-Security-Policy',
     [
@@ -203,7 +203,7 @@ app.use((_req: Request, res: Response, next: NextFunction) => {
       "style-src 'self' 'unsafe-inline'",
       "img-src 'self' data: blob:",
       "font-src 'self' data:",
-      "connect-src 'self' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:* https://openrouter.ai https://api.venice.ai",
+      "connect-src 'self' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:* https://openrouter.ai https://api.venice.ai https://router.huggingface.co",
       "object-src 'none'",
       "base-uri 'self'",
       "frame-ancestors 'none'",
@@ -6344,7 +6344,7 @@ app.post('/api/mission/start', async (req: Request, res: Response): Promise<void
     : resolveGeneralLLMConfig(provider, model, apiKey, baseUrl);
   const effectiveKey = missionLLMConfig.apiKey;
   if (providerNeedsApiKey(missionLLMConfig.provider) && !effectiveKey) {
-    res.status(400).json({ error: 'API key required — pass apiKey, configure one on the server, or connect a local agent (Claude Code / Codex / Hermes)' });
+    res.status(400).json({ error: 'API key required — pass apiKey, configure one on the server, or connect a supported local agent' });
     return;
   }
   if (missionLLMConfig.provider === 'local-agent') {
@@ -6997,8 +6997,7 @@ function resolveGeneralLLMConfig(provider: string | undefined, model: string | u
 } {
   const defaultConfig = config.getLLMConfig();
   const selectedProvider = provider || defaultConfig.provider;
-  // Local-agent backends (Claude Code / Codex / Hermes via the connector) need NO API key — the
-  // agent uses its own login. The agent id (codex|claude|hermes) travels in `model`.
+  // Local-agent backends use their own CLI login and need no T3MP3ST API key.
   if (selectedProvider === 'local-agent') {
     return {
       provider: 'local-agent' as any,
@@ -7984,7 +7983,7 @@ app.get('/api/bounty/credentials', (_req: Request, res: Response) => {
 });
 
 // =============================================================================
-// LOCAL AGENT CONNECTORS — bring-your-own already-authed CLIs (Claude Code / Codex / Hermes)
+// LOCAL AGENT CONNECTORS — bring-your-own already-authed CLIs
 // =============================================================================
 // Detect agent CLIs that are already installed + logged-in on this machine and enlist them as
 // operators — no keys are entered or read (auth is detected by artifact PRESENCE only; see
@@ -8027,7 +8026,11 @@ async function refreshConnectedLocalAgentHealth(force = false): Promise<void> {
 }
 
 async function requireLiveLocalAgent(model: string | undefined): Promise<{ ok: true; id: string } | { ok: false; error: string }> {
-  const id = String(model || 'codex').trim();
+  // The mission model may be "agentId::underlyingModel" (e.g. "claude::opus") so the operator can pick
+  // WHICH model the local CLI runs — the connected-agent registry is keyed by the agent id alone, so
+  // validate against the part before "::".
+  const raw = String(model || 'codex').trim();
+  const id = raw.includes('::') ? raw.slice(0, raw.indexOf('::')).trim() || 'codex' : raw;
   const entry = connectedLocalAgents.get(id);
   if (!entry) return { ok: false, error: `local agent "${id}" is not connected — connect it in Settings first` };
 

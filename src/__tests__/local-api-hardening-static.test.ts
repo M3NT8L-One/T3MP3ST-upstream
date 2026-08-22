@@ -18,34 +18,6 @@ function routeBlock(startMarker: string, endMarker: string): string {
 }
 
 describe('local API authorization hardening invariants', () => {
-  it('server mission/general routes default to the configured LLM instead of hardcoded OpenRouter', () => {
-    const resolver = routeBlock('function resolveGeneralLLMConfig(', '/**\n * Bring a planned mission UP for real');
-    const missionRoute = routeBlock("app.post('/api/mission/start'", "app.get('/api/mission/report'");
-    const generalRoutes = routeBlock("app.post('/api/general/plan'", '// =============================================================================\n// THE ADMIRAL');
-
-    expect(resolver).toContain('config.getLLMConfig()');
-    expect(resolver).toContain('provider || defaultConfig.provider');
-    expect(missionRoute).toContain('resolveGeneralLLMConfig(provider, model, apiKey)');
-    expect(`${missionRoute}\n${generalRoutes}`).not.toMatch(/provider\s*=\s*['"]openrouter['"]/);
-    expect(`${missionRoute}\n${generalRoutes}`).not.toMatch(/model\s*=\s*['"]anthropic\/claude-sonnet-4['"]/);
-  });
-
-  it('health and LLM status count keyless local backends as configured', () => {
-    const health = routeBlock('function healthPayload()', '// =============================================================================\n// API ENDPOINTS - HEALTH & STATUS');
-    const llmStatus = routeBlock("app.get('/api/llm/status'", '// =============================================================================\n// TOOL EXECUTION ENDPOINTS');
-
-    expect(health).toContain('providerRunsKeyless(llmConfig.provider)');
-    expect(llmStatus).toContain('providerRunsKeyless(llmConfig.provider)');
-  });
-
-  it('War Room no-key/no-agent backend dispatch defers to the server-configured LLM', () => {
-    expect(uiSource).toContain("serverLLM: null");
-    expect(uiSource).toContain('this.serverLLM = data.llm');
-    expect(uiSource).toContain('No browser API key — using the server-configured LLM backend');
-    expect(uiSource).toContain('LLM backend: server default — no browser API key sent');
-    expect(uiSource).not.toMatch(/let provider = ['"]openrouter['"];\s*\n\s*let model = state\.settings\.selectedModel/);
-  });
-
   it('server disables Express fingerprinting and sets baseline local-app security headers', () => {
     const hardening = sourceBlock("const app = express();", '// --- Localhost origin allow-list');
 
@@ -58,6 +30,7 @@ describe('local API authorization hardening invariants', () => {
     expect(hardening).toContain('frame-ancestors');
     expect(hardening).toContain('https://openrouter.ai');
     expect(hardening).toContain('https://api.venice.ai');
+    expect(hardening).toContain('https://router.huggingface.co');
   });
 
   it('server mission/general routes default to the configured LLM instead of hardcoded OpenRouter', () => {
@@ -158,10 +131,20 @@ describe('local API authorization hardening invariants', () => {
   });
 
   it('Op Admiral routes keyless planning through the connected local agent', () => {
-    expect(uiSource).toMatch(/connectedAgent[\s\S]*t3mpPreferredAgent/);
-    expect(uiSource).toMatch(/connectedAgent \? 'local-agent'/);
-    expect(uiSource).toMatch(/provider === 'local-agent'[\s\S]*connectedAgent/);
+    // Routing is now centralized on window.t3mpDispatchAgent (shared by mission/General/Admiral):
+    // it honors an explicit pin over a stored key and encodes the picked model as "agentId::model".
+    expect(uiSource).toMatch(/const dispatchAgent = \(typeof window\.t3mpDispatchAgent/);
+    expect(uiSource).toMatch(/dispatchAgent \? 'local-agent'/);
+    expect(uiSource).toMatch(/provider === 'local-agent'[\s\S]*dispatchAgent/);
     expect(uiSource).toMatch(/\['codex', 'mock', 'local', 'local-agent'\]/);
+  });
+
+  it('Settings can disconnect a local agent without silently reconnecting it', () => {
+    expect(uiSource).toMatch(/onclick="disconnectLocalAgent\(\\'/);
+    expect(uiSource).toContain("api('/api/agents/local/disconnect', { id: id })");
+    expect(uiSource).toContain("if (getActiveAgent() === id) setActiveAgentStored('')");
+    expect(uiSource).toContain('persistConnected(ids)');
+    expect(uiSource).toContain('delete pingStatus[id]');
   });
 
   it('Full Auto resumes with the exact approved receipt instead of minting another', () => {
