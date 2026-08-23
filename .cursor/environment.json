@@ -1,8 +1,5 @@
 {
   "name": "T3MP3ST",
-  "build": {
-    "dockerfile": "Dockerfile"
-  },
   "install": "npm ci && npm run build",
   "terminals": [
     {
