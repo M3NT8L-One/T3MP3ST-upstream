@@ -8,7 +8,7 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { Arsenal, BUILTIN_TOOLS, successResult, failResult, createToolContext } from '../arsenal/index.js';
 import { FRONTIER_ARSENAL_MILESTONE, SAFE_COMMANDS, TOOL_ADAPTERS, adaptersForFamily, summarizeToolCatalog } from '../arsenal/catalog.js';
 import { createKnowledgeBase, createEvasionEngine, CVE_DATABASE, MITRE_TECHNIQUES } from '../stubs/index.js';
-import { AGENT_PROMPT_PACKS, FOREFRONT_PRESSURE_LANES, OPERATOR_RUNBOOKS, forefrontPressureForFamily, promptPacksForFamily, runbookForFamily } from '../resources/index.js';
+import { AGENT_PROMPT_PACKS, FOREFRONT_PRESSURE_LANES, OPERATOR_RUNBOOKS, WORKFLOW_PRESETS, forefrontPressureForFamily, promptPacksForFamily, runbookForFamily, workflowPresetsForFamily } from '../resources/index.js';
 import { OpGeneral } from '../general/index.js';
 import { LLMBackbone } from '../llm/index.js';
 
@@ -261,6 +261,17 @@ describe('Operator Contracts', () => {
     expect(forefrontPressureForFamily('ai_red_team').map(lane => lane.id)).toContain('frontier-browser-tool-privilege');
     expect(forefrontPressureForFamily('agent_warfare').map(lane => lane.id)).toContain('frontier-agent-command-injection');
   });
+
+  it('should include a local rehearsal preset for repeatable M3NT8L test runs', () => {
+    const preset = WORKFLOW_PRESETS.find(item => item.id === 'm3nt8l-local-rehearsal');
+
+    expect(preset).toBeDefined();
+    expect(preset?.family).toBe('web_api');
+    expect(preset?.route).toBe('wizard');
+    expect(preset?.startingScope).toContain('127.0.0.1');
+    expect(preset?.directive).toMatch(/manual approval receipts/i);
+    expect(workflowPresetsForFamily('web_api').map(item => item.id)).toContain('m3nt8l-local-rehearsal');
+  });
 });
 
 describe('Tool Adapter Catalog', () => {
@@ -417,6 +428,55 @@ describe('Wedged-dispatch timeout backstop', () => {
     expect(command.getStatus().running).toBe(false);
     expect(command.mission.getActiveMission()).toBeUndefined();
     expect(stopped).toBe(true);
+  });
+
+  it('operator stop clears an active mission instead of leaving a zombie record', async () => {
+    const mod = await import('../index.js');
+    const command = new mod.TempestCommand({
+      name: 'Stop Op',
+      llm: { provider: 'mock', model: 'mock-model' },
+    });
+
+    let stopped = false;
+    command.on('command:stopped', () => { stopped = true; });
+
+    command.start();
+    const mission = command.mission.getActiveMission();
+    expect(mission?.status).toBe('active');
+
+    command.stop('test stop');
+
+    const status = command.getStatus();
+    expect(status.running).toBe(false);
+    expect(status.paused).toBe(false);
+    expect(status.stoppedAt).toEqual(expect.any(Number));
+    expect(command.mission.getActiveMission()).toBeUndefined();
+    expect(mission?.status).toBe('aborted');
+    expect(stopped).toBe(true);
+  });
+
+  it('pause and resume keep MissionControl status aligned with the command loop', async () => {
+    const mod = await import('../index.js');
+    const command = new mod.TempestCommand({
+      name: 'Pause Op',
+      llm: { provider: 'mock', model: 'mock-model' },
+    });
+
+    command.start();
+    const mission = command.mission.getActiveMission();
+    expect(mission?.status).toBe('active');
+
+    command.pause();
+    expect(command.getStatus().running).toBe(true);
+    expect(command.getStatus().paused).toBe(true);
+    expect(mission?.status).toBe('paused');
+
+    command.resume();
+    expect(command.getStatus().running).toBe(true);
+    expect(command.getStatus().paused).toBe(false);
+    expect(mission?.status).toBe('active');
+
+    command.stop('test cleanup');
   });
 
   it('a wedged mission stalls instead of advancing after required recon dispatches time out', async () => {

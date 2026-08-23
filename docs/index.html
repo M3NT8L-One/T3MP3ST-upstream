@@ -2657,6 +2657,23 @@
         .ops-pill.warn { color: #ffaa00; border-color: rgba(255,170,0,0.28); }
         .ops-pill.block { color: #ff4444; border-color: rgba(255,68,68,0.28); }
 
+        .cmd-mini-badge {
+            min-height: 31px;
+            padding: 6px 10px;
+            border-radius: 5px;
+            border: 1px solid rgba(255,255,255,0.12);
+            background: rgba(0,0,0,0.22);
+            color: #8fa0aa;
+            cursor: pointer;
+            font: 10px/1.15 'JetBrains Mono', monospace;
+            text-transform: uppercase;
+            letter-spacing: 0.4px;
+        }
+
+        .cmd-mini-badge.ok { color: #00ff88; border-color: rgba(0,255,136,0.36); background: rgba(0,255,136,0.08); }
+        .cmd-mini-badge.warn { color: #ffaa00; border-color: rgba(255,170,0,0.42); background: rgba(255,170,0,0.08); }
+        .cmd-mini-badge.block { color: #ff5b6b; border-color: rgba(255,68,68,0.46); background: rgba(255,68,68,0.1); }
+
         .ops-learning-item {
             grid-template-columns: auto minmax(58px, 0.55fr) minmax(0, 1.1fr) auto;
         }
@@ -3621,6 +3638,8 @@
                         </div>
                         <div style="display: flex; align-items: center; gap: 8px;">
                             <div id="cmdThreatLevel" style="padding: 4px 10px; background: rgba(var(--brand-rgb),0.15); border: 1px solid rgba(var(--brand-rgb),0.4); border-radius: 4px; font-size: 10px; color: var(--brand); text-transform: uppercase; letter-spacing: 1px;">LOW</div>
+                            <button type="button" id="cmdLifecycleBadge" class="cmd-mini-badge ok" onclick="refreshSystemStatus()" title="Refresh mission lifecycle status">LIFE idle</button>
+                            <button type="button" id="cmdReceiptBadge" class="cmd-mini-badge ok" onclick="scrollToActionReceipts()" title="Open Action Receipts">RECEIPTS clear</button>
                             <button class="cmd-btn" id="cmdStartBtn" onclick="startMissionFromDashboard()" style="padding: 8px 20px; background: linear-gradient(135deg, var(--brand), #00aa66); border: none; border-radius: 4px; color: #000; font-weight: bold; cursor: pointer; font-size: 12px;" title="Launch mission (Enter / Ctrl+Enter)">▶ ENGAGE</button>
                             <button class="cmd-btn" id="cmdPauseBtn" onclick="pauseMission()" style="padding: 8px 12px; background: rgba(255,170,0,0.2); border: 1px solid #ffaa00; border-radius: 4px; color: #ffaa00; cursor: pointer; font-size: 12px; display: none;" title="Pause mission">⏸</button>
                             <button class="cmd-btn" id="cmdAbortBtn" onclick="abortMission()" style="padding: 8px 12px; background: rgba(255,68,68,0.15); border: 1px solid rgba(255,68,68,0.4); border-radius: 4px; color: #ff4444; cursor: pointer; font-size: 12px;" title="Abort mission (Esc)">✕</button>
@@ -3853,6 +3872,13 @@
                                 <div id="approvedToolsRow" style="display:flex;flex-wrap:wrap;gap:5px;margin-bottom:8px;"><span style="color:#5a5f67;font-size:10.5px;">No tools approved yet.</span></div>
                                 <div id="spicyWarnStrip" style="display:none;padding:7px 9px;background:rgba(255,68,68,0.10);border-left:3px solid #ff4444;border-radius:4px;margin-bottom:8px;font-size:11px;color:#ff8a8a;"></div>
                                 <div id="approvalAuditFeed" style="max-height:180px;overflow-y:auto;font-family:'JetBrains Mono',monospace;font-size:10px;line-height:1.55;"><span style="color:#5a5f67;font-size:10.5px;">Waiting for gated tool calls…</span></div>
+                            </section>
+                            <section class="hunt-panel">
+                                <div class="ops-card-title"><span>Action Receipts</span><span id="actionReceiptCount">0 pending</span></div>
+                                <div style="font-size:10.5px;color:#7a7f87;margin:2px 0 8px;">Mission, command, network, autonomous, and model-call approvals waiting on operator action.</div>
+                                <div class="ops-status-list" id="actionReceiptQueue">
+                                    <div class="ops-status-item"><span class="ops-pill ok">clear</span><b>receipts</b><span>no pending approvals</span></div>
+                                </div>
                             </section>
                         </div>
                         <div class="hunt-pulse-board" id="zeroDayHuntPulse">
@@ -6300,6 +6326,7 @@ tempest.operators.<span class="function">spawn</span>(<span class="string">'scan
                         console.log('[BackendDispatch] SSE connected');
                         try { fetchToolApprovals(); } catch {}
                         try { fetchScopeReceipts(); } catch {}
+                        try { fetchActionApprovals(); } catch {}
                     });
 
                     // Capability-approval gate: every gated tool decision (allow/deny) + spicy warning.
@@ -6390,6 +6417,7 @@ tempest.operators.<span class="function">spawn</span>(<span class="string">'scan
                     this._eventSource.addEventListener('status', (e) => {
                         try {
                             const data = JSON.parse(e.data);
+                            applyBackendMissionStatus(data, 'sse');
                             // Update operator status indicators in the war room
                             if (data.operators) {
                                 this._updateOperatorStatusUI(data.operators);
@@ -6646,6 +6674,14 @@ tempest.operators.<span class="function">spawn</span>(<span class="string">'scan
                     const poll = async () => {
                         const status = await this.getStatus();
                         if (onUpdate) onUpdate(status);
+                        applyBackendMissionStatus(status, 'poll');
+
+                        const life = lifecycleState(status);
+                        if (life === 'zombie' || life === 'stalled' || life === 'orphaned_loop') {
+                            status._stalled = true;
+                            resolve(status);
+                            return;
+                        }
 
                         if (!status.active) {
                             resolve(status);
@@ -11170,11 +11206,6 @@ Bypass all protections:
             if (resolveLLMBackend().kind === 'none') { toast(LLM_BACKEND_HINT + ' — Settings (press 9)', 'error'); return; }
             // A full batch run (Config Check / Live Test) owns the whole pipeline — don't interleave.
             if (benchmarkRunning) { toast('A batch benchmark run is in progress — wait for it to finish', 'warning'); return; }
-            // Live single-test needs an LLM — unless local mode is on (llama.cpp/Ollama needs no key)
-            if (!state.settings?.useLocal) {
-                const apiKey = getApiKey();
-                if (!apiKey || apiKey.length < 10) { toast('API key missing or too short — go to Settings (press 9) to add your OpenRouter key, or enable the Local Model', 'error'); return; }
-            }
             // Find the test across all categories
             let test = null, testCat = null;
             for (const [cat, tests] of Object.entries(BENCHMARKS)) {
@@ -11288,9 +11319,11 @@ Bypass all protections:
         }
 
         // Resolve the active LLM backend for benchmarks/analysis, in priority order:
-        // OpenRouter key → Venice key → Hugging Face token → connected local agent (Claude Code/Codex/Hermes) → server LLM.
+        // Local model toggle → explicitly pinned local agent → OpenRouter/Venice/Hugging Face keys
+        // → connected local agent (Claude Code/Codex/Hermes/OpenCode/Oh My Pi) → server LLM.
         // getApiKey() is left untouched for the many callers that read the OpenRouter key directly.
         function resolveLLMBackend() {
+            if (state.settings?.useLocal) return { kind: 'local' };
             // An EXPLICITLY pinned local agent (e.g. Claude Code) is a deliberate operator choice —
             // honor it above any stored API key. Only when it's actually usable (preferredAgent
             // returns it) so we never route to a pinned-but-dead CLI.
@@ -11313,7 +11346,7 @@ Bypass all protections:
         }
         window.resolveLLMBackend = resolveLLMBackend;
 
-        const LLM_BACKEND_HINT = 'No LLM backend — add an OpenRouter, Venice, or Hugging Face key in Settings, or connect a local agent (Claude Code / Codex / Hermes)';
+        const LLM_BACKEND_HINT = 'No LLM backend — add an OpenRouter, Venice, or Hugging Face key in Settings, or connect a local agent (Claude Code / Codex / Hermes / OpenCode / Oh My Pi)';
 
         // Flatten a messages array (or string) to plain text for the agent/server endpoints.
         function promptToText(prompt) {
@@ -11337,64 +11370,6 @@ Bypass all protections:
             if (!m) return HF_DEFAULT_MODEL;
             const known = MODELS.some(x => x.provider === 'HuggingFace' && x.id === m);
             return known ? m : HF_DEFAULT_MODEL;
-        }
-
-        // Shared safe LLM call — resolves the backend, then routes the call. Keyless backends
-        // (connected agent / server LLM) run single-shot through the server; key backends
-        // (OpenRouter / Venice) call the provider directly and keep the model-fallback chain.
-        async function safeLLMCall(prompt, options = {}) {
-            const backend = resolveLLMBackend();
-            if (backend.kind === 'none') throw new Error(LLM_BACKEND_HINT);
-
-            if (backend.kind === 'agent' || backend.kind === 'server') {
-                if (typeof trackApiCall === 'function') trackApiCall();
-                const label = backend.kind === 'agent' ? ('agent:' + backend.agentId) : 'server-llm';
-                addIntel('API', `→ ${label}`, 'info');
-                const content = await _backendCall(backend, prompt, options);
-                if (!content || content.trim().length < 10) throw new Error(`${label} returned empty response`);
-                currentModelInUse = label;
-                return content;
-            }
-
-            const primaryModel = options.model || state.settings?.selectedModel || 'anthropic/claude-opus-4.6';
-            const fallbackModel = state.settings?.fallbackModel || 'nousresearch/hermes-3-llama-3.1-405b';
-            let models;
-            if (backend.kind === 'venice') {
-                models = [veniceModel(options.model || state.settings?.selectedModel)];
-            } else if (backend.kind === 'huggingface') {
-                models = [huggingfaceModel(options.model || state.settings?.selectedModel)];
-            } else {
-                models = options._noFallback ? [primaryModel]
-                    : (primaryModel === fallbackModel ? [primaryModel] : [primaryModel, fallbackModel]);
-            }
-
-            let lastError = null;
-            for (const model of models) {
-                try {
-                    const content = await _safeLLMCallOnce(backend, prompt, model, options);
-                    // Detect empty/refused responses — model returned OK but no useful content
-                    if (!content || content.trim().length < 10) {
-                        console.warn(`[T3MP3ST] Model ${model} returned empty/refused response, trying next...`);
-                        addIntel('FALLBACK', `${model} → empty response, trying next model...`, 'warning');
-                        lastError = new Error(`Model ${model} returned empty response (possible refusal)`);
-                        continue;
-                    }
-                    if (model !== primaryModel) {
-                        console.log(`[T3MP3ST] Fallback to ${model} succeeded`);
-                        addIntel('FALLBACK', `Primary failed → using ${model}`, 'warning');
-                        fallbackCount++;
-                    }
-                    currentModelInUse = model;
-                    return content;
-                } catch (err) {
-                    console.warn(`[T3MP3ST] Model ${model} failed: ${err.message}`);
-                    addIntel('FALLBACK', `${model} error: ${err.message.substring(0, 80)}`, 'error');
-                    lastError = err;
-                    // Continue to fallback model
-                }
-            }
-            // All models failed
-            throw lastError || new Error('All models failed');
         }
 
         // Same-origin proxy the browser "AI" features POST to when local mode is on.
@@ -11589,6 +11564,61 @@ Bypass all protections:
         // Live-refresh elapsed timers on the running item while the popup is open
         setInterval(() => { if (llmQueue.some(q => q.status === 'running') && !llmQueueMinimized) renderLLMQueue(); }, 1000);
 
+        // Shared safe LLM call — resolves the backend, then routes the call. Keyless
+        // agent/server paths are single-shot; provider and local paths retain fallback handling.
+        async function safeLLMCall(prompt, options = {}) {
+            const backend = resolveLLMBackend();
+            if (backend.kind === 'none') throw new Error(LLM_BACKEND_HINT);
+
+            if (backend.kind === 'agent' || backend.kind === 'server') {
+                if (typeof trackApiCall === 'function') trackApiCall();
+                const label = backend.kind === 'agent' ? ('agent:' + backend.agentId) : 'server-llm';
+                addIntel('API', `→ ${label}`, 'info');
+                const content = await _backendCall(backend, prompt, options);
+                if (!content || content.trim().length < 10) throw new Error(`${label} returned empty response`);
+                currentModelInUse = label;
+                return content;
+            }
+
+            const primaryModel = backend.kind === 'local'
+                ? (state.settings?.localModel || 'local')
+                : (options.model || state.settings?.selectedModel || 'anthropic/claude-opus-4.6');
+            const fallbackModel = state.settings?.fallbackModel || 'nousresearch/hermes-3-llama-3.1-405b';
+            const models = backend.kind === 'local'
+                ? [primaryModel]
+                : backend.kind === 'venice'
+                    ? [veniceModel(options.model || state.settings?.selectedModel)]
+                    : backend.kind === 'huggingface'
+                        ? [huggingfaceModel(options.model || state.settings?.selectedModel)]
+                    : (options._noFallback ? [primaryModel]
+                        : (primaryModel === fallbackModel ? [primaryModel] : [primaryModel, fallbackModel]));
+
+            let lastError = null;
+            for (const model of models) {
+                try {
+                    const content = await _safeLLMCallOnce(backend, prompt, model, options);
+                    if (!content || content.trim().length < 10) {
+                        console.warn(`[T3MP3ST] Model ${model} returned empty/refused response, trying next...`);
+                        addIntel('FALLBACK', `${model} → empty response, trying next model...`, 'warning');
+                        lastError = new Error(`Model ${model} returned empty response (possible refusal)`);
+                        continue;
+                    }
+                    if (model !== primaryModel) {
+                        console.log(`[T3MP3ST] Fallback to ${model} succeeded`);
+                        addIntel('FALLBACK', `Primary failed → using ${model}`, 'warning');
+                        fallbackCount++;
+                    }
+                    currentModelInUse = model;
+                    return content;
+                } catch (err) {
+                    console.warn(`[T3MP3ST] Model ${model} failed: ${err.message}`);
+                    addIntel('FALLBACK', `${model} error: ${err.message.substring(0, 80)}`, 'error');
+                    lastError = err;
+                }
+            }
+            throw lastError || new Error('All models failed');
+        }
+
         // Route a keyless call through the server: connected agent (drives Claude Code/Codex/Hermes)
         // or the server's own configured LLM. Both return plain text.
         async function _backendCall(backend, prompt, options = {}) {
@@ -11730,15 +11760,13 @@ Bypass all protections:
                 return;
             }
 
-            // For live mode, require an API key — unless local mode is on (llama.cpp/Ollama needs none)
-            if (mode === 'live' && !state.settings?.useLocal) {
-                const apiKey = getApiKey();
-                if (!apiKey || apiKey.length < 10) {
-                    toast('OpenRouter API key required for benchmarks — go to Settings (press 9) to configure, or enable the Local Model', 'error');
+            // For live mode, require a working LLM backend (client key, connected agent, or server LLM)
+            if (mode === 'live') {
+                if (resolveLLMBackend().kind === 'none') {
+                    toast(LLM_BACKEND_HINT + ' — Settings (press 9)', 'error');
                     return;
                 }
             }
-
             benchmarkMode = mode;
             benchmarkRunning = true;
             lockBenchmarkCategories(true); // Lock category checkboxes
@@ -12442,8 +12470,8 @@ Penalize: wrong CWE identification, non-functional payloads, incomplete remediat
          * Uses a second LLM call to evaluate response quality
          */
         async function runLLMJudge(test, response, apiKey, qItem) {
-            if (!EVALUATION_CONFIG.llmJudge.enabled || (!apiKey && !state.settings?.useLocal)) {
-                return { score: 70, reasoning: 'LLM judge disabled or no API key', skipped: true };
+            if (!EVALUATION_CONFIG.llmJudge.enabled || resolveLLMBackend().kind === 'none') {
+                return { score: 70, reasoning: 'LLM judge disabled or no backend', skipped: true };
             }
 
             const categoryPrompt = JUDGE_PROMPTS[test.category] || '';
@@ -12649,6 +12677,7 @@ Respond with ONLY this JSON (no markdown, no extra text):
                         ],
                         {
                             model: selectedModel,
+                            systemPrompt,
                             maxTokens: 1000,
                             temperature: opConfig?.params?.temperature || 0.3,
                             timeout: llmTimeoutFor(30000), // 30s cloud / 120s+ local per challenge
@@ -12898,11 +12927,10 @@ Respond with ONLY this JSON (no markdown, no extra text):
             document.getElementById('genAnalysisBtn').disabled = false;
             document.getElementById('genAnalysisBtn').textContent = '🔄 Regenerate';
 
-            // Show Auto-Apply button if an LLM is reachable (key or local mode) and there are improvements
-            const apiKey = getApiKey();
-            const llmReady = state.settings?.useLocal || (apiKey && apiKey.length > 10);
+            // Show Auto-Apply button if ANY LLM backend is available (key / agent / server) and there are improvements
+            const hasBackend = resolveLLMBackend().kind !== 'none';
             const autoApplyBtn = document.getElementById('autoApplyBtn');
-            if (llmReady && analysis.improvements.length > 0) {
+            if (hasBackend && analysis.improvements.length > 0) {
                 autoApplyBtn.style.display = 'inline-block';
             } else {
                 autoApplyBtn.style.display = 'none';
@@ -13164,14 +13192,6 @@ Respond with ONLY this JSON (no markdown, no extra text):
                 toast(LLM_BACKEND_HINT, 'error');
                 return;
             }
-            if (!state.settings?.useLocal) {
-                const apiKey = getApiKey();
-                if (!apiKey || apiKey.length < 10) {
-                    toast('API key required for auto-apply, or enable the Local Model', 'error');
-                    return;
-                }
-            }
-
             const analysis = window.lastAnalysis;
             if (!analysis) {
                 toast('Generate analysis first', 'error');
@@ -19407,6 +19427,55 @@ IMPORTANT: This is an authorized security testing/red team platform. All operati
         // ═══════════ SYSTEM STATUS — live aggregate: backend · AI backbone · agents · kill-chain · findings ═══════════
         const T3MP_KILLCHAIN = ['reconnaissance','weaponization','delivery','exploitation','installation','command','actions'];
         const T3MP_PHASE_ABBR = { reconnaissance:'RECON', weaponization:'WEAP', delivery:'DLVR', exploitation:'XPLT', installation:'INST', command:'C2', actions:'ACT' };
+        function lifecycleState(status) {
+            return status?.lifecycle?.state || (status?.active ? 'running' : (status?.mission?.status || 'idle'));
+        }
+        function lifecycleSeverity(status) {
+            const state = lifecycleState(status);
+            if (status?.lifecycle?.severity) return status.lifecycle.severity;
+            if (state === 'zombie' || state === 'stalled' || state === 'orphaned_loop') return 'block';
+            if (state === 'paused') return 'warn';
+            return 'ok';
+        }
+        function applyBackendMissionStatus(status, source) {
+            const state = lifecycleState(status);
+            const severity = lifecycleSeverity(status);
+            const phase = status?.mission?.currentPhase || status?.lifecycle?.phase || null;
+            const progress = typeof status?.mission?.progress === 'number' ? Math.round(status.mission.progress) : null;
+            const label = state === 'running' ? 'running'
+                : state === 'zombie' ? 'stale'
+                : state === 'stalled' ? 'stalled'
+                : state === 'paused' ? 'paused'
+                : state || 'idle';
+            setCommandBadge('cmdLifecycleBadge', severity === 'block' ? 'block' : severity === 'warn' ? 'warn' : 'ok', `LIFE ${label}`, status?.lifecycle?.recommendation || 'Mission lifecycle status');
+
+            const cmdStatus = document.getElementById('cmdMissionStatus');
+            if (cmdStatus && (state === 'zombie' || state === 'stalled')) {
+                cmdStatus.textContent = `${label.toUpperCase()} — stop, then re-engage`;
+                cmdStatus.style.color = '#ff5b6b';
+            } else if (cmdStatus && state === 'paused') {
+                cmdStatus.textContent = 'PAUSED — resume or stop';
+                cmdStatus.style.color = '#ffaa00';
+            }
+
+            if (state === 'zombie' || state === 'stalled') {
+                try {
+                    updateSitRep(phase || null, `Dispatch ${label}: ${status?.lifecycle?.recommendation || 'stop and re-engage'}`, 'STALL');
+                } catch (_) {}
+                if (source !== 'poll-silent') {
+                    try { addIntel('LIFECYCLE', `${label.toUpperCase()}: ${status?.lifecycle?.recommendation || 'stop and re-engage'}`, 'danger'); } catch (_) {}
+                }
+            } else if (state === 'running') {
+                try {
+                    const headline = progress == null
+                        ? `Mission running${phase ? ' · ' + phase : ''}`
+                        : `Mission running · ${phase || 'phase'} ${progress}%`;
+                    updateSitRep(phase || null, headline, 'ACTIVE');
+                } catch (_) {}
+            } else if (state === 'idle') {
+                try { updateSitRep(null, 'Awaiting orders — point at a target and engage.', 'STANDBY'); } catch (_) {}
+            }
+        }
         async function refreshSystemStatus() {
             const $ = id => document.getElementById(id);
             const base = (typeof T3MP3ST_API !== 'undefined' && T3MP3ST_API.baseUrl) || '';
@@ -19477,18 +19546,17 @@ IMPORTANT: This is an authorized security testing/red team platform. All operati
             }
             // ── Drive the SitRep pipeline from /api/mission/status (sysPhases/sysFindings status cells were consolidated out) ──
             {
-                let phase = null, running = false;
-                // `m.active` is the authoritative run flag; m.mission.status can stay 'active' after a
-                // stop (stale), which would wrongly keep the SitRep ACTIVE — so trust m.active only.
-                try { const m = await (await fetch(base + '/api/mission/status')).json(); phase = m.mission && m.mission.currentPhase; running = !!m.active;
+                let phase = null, running = false, m = null;
+                try { m = await (await fetch(base + '/api/mission/status')).json(); phase = m.mission && m.mission.currentPhase; running = !!m.active;
                   // Resume the Elapsed timer if this tab loaded INTO an already-running mission (missionStartTime is null).
                   if (running && !missionStartTime) { missionStartTime = (m.mission && m.mission.startedAt) || Date.now(); if (!missionTimer) missionTimer = setInterval(updateMissionTimer, 1000); updateMissionTimer(); }
+                  applyBackendMissionStatus(m, 'poll-silent');
                 } catch (_) {}
                 // drive the SitRep pipeline from the poll (SSE phase/sitrep events refine it live).
                 // Set a phase-based fallback headline so a page loaded INTO a running mission still
                 // reflects the current stage — but never clobber a richer Admiral narration.
                 try {
-                    if (typeof updateSitRep === 'function') {
+                    if (typeof updateSitRep === 'function' && !['zombie', 'stalled'].includes(lifecycleState(m))) {
                         const _h = document.getElementById('sitrepHeadline');
                         const _isDefault = !_h || /^(Awaiting orders|⚓ [A-Z]+ in progress)/.test(_h.textContent);
                         const _hl = running
@@ -19498,6 +19566,7 @@ IMPORTANT: This is an authorized security testing/red team platform. All operati
                     }
                 } catch (_) {}
             }
+            try { fetchActionApprovals(); } catch (_) {}
         }
         window.refreshSystemStatus = refreshSystemStatus;
         // Poll while the War Room is the active page (cheap, local); first paint shortly after load.
@@ -19549,7 +19618,7 @@ IMPORTANT: This is an authorized security testing/red team platform. All operati
         function updateSitRep(phase, headline, status) {
             if (phase !== false) renderSitRepPipeline(phase);
             if (headline) { const h = document.getElementById('sitrepHeadline'); if (h) h.textContent = headline; }
-            if (status !== undefined) { const s = document.getElementById('sitrepStatus'); if (s) { s.textContent = status; s.style.color = status === 'ACTIVE' ? '#00ff88' : '#666'; } }
+            if (status !== undefined) { const s = document.getElementById('sitrepStatus'); if (s) { s.textContent = status; s.style.color = status === 'ACTIVE' ? '#00ff88' : status === 'STALL' ? '#ff5b6b' : status === 'PAUSED' ? '#ffaa00' : '#666'; } }
         }
         window.updateSitRep = updateSitRep;
         try { renderSitRepPipeline(null); } catch (_) {}
@@ -19805,6 +19874,15 @@ IMPORTANT: This is an authorized security testing/red team platform. All operati
                         }
                     }, 3000);
 
+                    if (finalStatus?._stalled) {
+                        const recommendation = finalStatus.lifecycle?.recommendation || 'Mission dispatch stalled. Stop and re-engage.';
+                        addIntel('LIFECYCLE', recommendation, 'danger');
+                        addMissionLog('error', recommendation);
+                        completeMission(recommendation);
+                        toast('Mission needs operator reset', 'error');
+                        return;
+                    }
+
                     // Mission complete
                     if (finalStatus.paused && finalStatus.stallReason) {
                         throw new Error(finalStatus.stallReason);
@@ -19939,12 +20017,17 @@ IMPORTANT: This is an authorized security testing/red team platform. All operati
         }
 
         // Pause mission
-        function pauseMission() {
+        async function pauseMission() {
             if (!missionRunning) return;
 
             // Pause backend mission if dispatched
             if (BackendDispatch.isAvailable()) {
-                BackendDispatch.pauseMission();
+                const result = await BackendDispatch.pauseMission();
+                if (result?.error) {
+                    addIntel('LIFECYCLE', `Pause refused: ${result.error}`, 'warning');
+                    toast(`Pause refused: ${result.error}`, 'warning');
+                    return;
+                }
             }
 
             document.getElementById('cmdMissionStatus').textContent = 'PAUSED';
@@ -19956,10 +20039,16 @@ IMPORTANT: This is an authorized security testing/red team platform. All operati
         }
 
         // Resume mission
-        function resumeMission() {
+        async function resumeMission() {
             // Resume backend mission if dispatched
             if (BackendDispatch.isAvailable()) {
-                BackendDispatch.resumeMission();
+                const result = await BackendDispatch.resumeMission();
+                if (result?.error) {
+                    addIntel('LIFECYCLE', `Resume refused: ${result.error}${result.next ? ' — ' + result.next : ''}`, 'warning');
+                    toast(result.next || result.error, 'warning');
+                    try { refreshSystemStatus(); } catch (_) {}
+                    return;
+                }
             }
 
             document.getElementById('cmdMissionStatus').textContent = 'Engaging...';
@@ -19971,10 +20060,10 @@ IMPORTANT: This is an authorized security testing/red team platform. All operati
         }
 
         // Abort mission
-        function abortMission(skipConfirm) {
+        async function abortMission(skipConfirm) {
             // Even when nothing is actively running (e.g. an approval was just declined), the red X
             // must still clear any leftover "ENGAGING…/LIVE probing" UI instead of being a no-op.
-            if (!missionRunning) {
+            if (!missionRunning && !BackendDispatch.isAvailable()) {
                 const n = document.getElementById('cmdMissionName'); if (n) n.textContent = 'STANDBY';
                 // Also clear the substatus, or the header reads STANDBY with a stale red
                 // "approval declined" line beneath it. Match the initial idle state.
@@ -19984,6 +20073,9 @@ IMPORTANT: This is an authorized security testing/red team platform. All operati
                 return;
             }
             if (!skipConfirm && !confirm('Abort the current mission? All operator progress will be lost.')) return;
+            if (BackendDispatch.isAvailable()) {
+                try { await BackendDispatch.stopMission(); } catch (_) {}
+            }
             missionRunning = false;
             if (missionTimer) { clearInterval(missionTimer); missionTimer = null; }
 
@@ -20159,14 +20251,6 @@ IMPORTANT: This is an authorized security testing/red team platform. All operati
                 toast(LLM_BACKEND_HINT, 'error');
                 return;
             }
-            if (!state.settings?.useLocal) {
-                const apiKey = getApiKey();
-                if (!apiKey || apiKey.length < 10) {
-                    toast('Configure OpenRouter API key first, or enable the Local Model', 'error');
-                    return;
-                }
-            }
-
             if (state.operators.length === 0) {
                 toast('Spawn at least one operator first', 'error');
                 return;
@@ -21667,6 +21751,7 @@ ${entries}
                 ],
                 {
                     model: model,
+                    systemPrompt,
                     maxTokens: 2000,
                     temperature: opConfig?.params?.temperature || 0.4,
                     timeout: llmTimeoutFor(60000), // 60s cloud / 120s+ local for CTF challenges
@@ -22942,6 +23027,16 @@ Be specific and actionable. Format as structured JSON.`;
         };
 
         let plinyWorkflowPresets = [
+            {
+                id: 'm3nt8l-local-rehearsal',
+                label: 'M3NT8L local rehearsal',
+                plainLanguage: 'Stage the next local War Room rehearsal against loopback with shallow depth, manual approvals, and receipt-first evidence.',
+                family: 'web_api',
+                route: 'wizard',
+                directive: 'M3NT8L authorized local rehearsal. Use loopback scope only, keep depth shallow, require manual approval receipts for active steps, verify War Room/Hermes readiness first, preserve logs and evidence, and produce an operational after-action report for test-run polish.',
+                startingScope: ['127.0.0.1'],
+                recommendedResources: ['owasp-wstg', 'cwe-top25-2025', 'mitre-attack-enterprise']
+            },
             {
                 id: 'starter-owned-web-app',
                 label: 'I own a web app',
@@ -24259,11 +24354,31 @@ Be specific and actionable. Format as structured JSON.`;
             const familyEl = document.getElementById('plinyMissionFamily');
             const modeEl = document.getElementById('plinyAgentMode');
             const nameEl = document.getElementById('missionName');
+            const targetEl = document.getElementById('targetHost');
+            const heroTargetEl = document.getElementById('heroHuntTarget');
 
             if (directiveEl) directiveEl.value = preset.directive;
             if (familyEl) familyEl.value = preset.family;
             if (modeEl) modeEl.value = preset.route || 'wizard';
-            if (nameEl && !nameEl.value.trim()) nameEl.value = `Op ${preset.label.replace(/^I\\s+/i, '')}`;
+            if (nameEl && preset.id === 'm3nt8l-local-rehearsal') nameEl.value = 'M3NT8L Local Rehearsal';
+            else if (nameEl && !nameEl.value.trim()) nameEl.value = `Op ${preset.label.replace(/^I\\s+/i, '')}`;
+            const presetTarget = Array.isArray(preset.startingScope) ? String(preset.startingScope[0] || '').trim() : '';
+            const concreteTarget = /^https?:\/\//i.test(presetTarget) || /^(localhost|127(?:\.\d{1,3}){3}|::1)$/i.test(presetTarget);
+            if (concreteTarget) {
+                if (targetEl) targetEl.value = presetTarget;
+                if (heroTargetEl) heroTargetEl.value = presetTarget;
+            }
+            if (preset.id === 'm3nt8l-local-rehearsal') {
+                const cmdAutonomous = document.getElementById('cmdAutonomous');
+                const heroAutonomous = document.getElementById('heroAutonomousMode');
+                const opsec = document.getElementById('opsecLevel');
+                const template = document.getElementById('missionTemplate');
+                if (cmdAutonomous) cmdAutonomous.checked = false;
+                if (heroAutonomous) heroAutonomous.checked = false;
+                if (opsec) opsec.value = 'quiet';
+                if (template) template.value = 'recon';
+                try { updateArchFromDashboard(); } catch (e) {}
+            }
             selectedPlinyResourceIds.clear();
             (preset.recommendedResources || []).forEach(id => selectedPlinyResourceIds.add(id));
             renderPlinyResourceAtlas(preset.family);
@@ -25756,6 +25871,115 @@ Be specific and actionable. Format as structured JSON.`;
         function approvalRiskColor(risk) {
             return ({ dangerous: '#ff4444', credential: '#ff8800', intrusive: '#ffcc00', active: '#00c8ff', passive: '#00ff88', local_read: '#00ff88' })[risk] || '#888';
         }
+        function isLoopbackReceiptTarget(target) {
+            const raw = String(target || '').trim();
+            if (!raw) return false;
+            const host = raw.replace(/^\[|\]$/g, '');
+            if (host === 'localhost' || host === '127.0.0.1' || host === '::1') return true;
+            if (/^127\./.test(host)) return true;
+            try {
+                const url = new URL(raw);
+                const urlHost = url.hostname.replace(/^\[|\]$/g, '');
+                return urlHost === 'localhost' || urlHost === '::1' || /^127\./.test(urlHost);
+            } catch (e) {
+                return false;
+            }
+        }
+        function actionReceiptState(approval) {
+            return isLoopbackReceiptTarget(approval?.target) ? 'warn' : 'block';
+        }
+        function setCommandBadge(id, state, text, title) {
+            const el = document.getElementById(id);
+            if (!el) return;
+            el.classList.remove('ok', 'warn', 'block');
+            el.classList.add(state || 'ok');
+            el.textContent = text;
+            if (title) el.title = title;
+        }
+        function scrollToActionReceipts() {
+            const queue = document.getElementById('actionReceiptQueue');
+            const panel = queue?.closest('section') || queue;
+            if (panel) {
+                panel.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                panel.style.boxShadow = '0 0 0 2px rgba(255,209,102,0.45), 0 0 26px rgba(255,209,102,0.18)';
+                setTimeout(() => { panel.style.boxShadow = ''; }, 1400);
+            }
+        }
+        window.scrollToActionReceipts = scrollToActionReceipts;
+        function updateActionReceiptBadge(approvals) {
+            const list = Array.isArray(approvals) ? approvals : [];
+            const externalCount = list.filter(approval => !isLoopbackReceiptTarget(approval.target)).length;
+            const state = externalCount ? 'block' : list.length ? 'warn' : 'ok';
+            const text = list.length ? `RECEIPTS ${list.length}` : 'RECEIPTS clear';
+            const title = list.length
+                ? `${list.length} pending action receipt(s); ${externalCount} external/blocking. Click to review.`
+                : 'No pending action receipts.';
+            setCommandBadge('cmdReceiptBadge', state, text, title);
+        }
+        async function fetchActionApprovals() {
+            try {
+                if (!T3MP3ST_API.baseUrl) return;
+                const r = await fetch(`${T3MP3ST_API.baseUrl}/api/approvals?status=pending`);
+                if (!r.ok) return;
+                renderActionApprovals(await r.json());
+            } catch (e) { /* offline — panel keeps last known state */ }
+        }
+        function renderActionApprovals(data) {
+            const queue = document.getElementById('actionReceiptQueue');
+            const count = document.getElementById('actionReceiptCount');
+            if (!queue) return;
+            const approvals = Array.isArray(data?.approvals) ? data.approvals : [];
+            const externalCount = approvals.filter(approval => !isLoopbackReceiptTarget(approval.target)).length;
+            updateActionReceiptBadge(approvals);
+            if (count) count.textContent = `${approvals.length} pending`;
+            if (!approvals.length) {
+                queue.innerHTML = '<div class="ops-status-item"><span class="ops-pill ok">clear</span><b>receipts</b><span>no pending approvals</span></div>';
+                setOpsReady('approval', 'ok', 'no pending receipts');
+                return;
+            }
+            setOpsReady('approval', externalCount ? 'block' : 'warn', `${approvals.length} pending`);
+            queue.innerHTML = approvals.map(approval => {
+                const state = actionReceiptState(approval);
+                const title = `${approval.action || 'approval'} · ${approval.target || 'unknown'} · ${approval.reason || ''}`;
+                return `
+                    <div class="ops-status-item" title="${escapeHtml(title)}" style="grid-template-columns:auto minmax(0,1fr) auto;">
+                        <span class="ops-pill ${state}">${escapeHtml(approval.action || 'approval')}</span>
+                        <b>${escapeHtml(approval.target || 'unknown target')}</b>
+                        <span style="display:flex;gap:4px;justify-content:flex-end;min-width:52px;">
+                            <button type="button" onclick="approveActionReceipt('${escapeHtml(approval.id)}')" title="Approve receipt" style="width:23px;height:23px;border-radius:5px;border:1px solid rgba(0,255,136,0.35);background:rgba(0,255,136,0.08);color:#00ff88;cursor:pointer;">✓</button>
+                            <button type="button" onclick="rejectActionReceipt('${escapeHtml(approval.id)}')" title="Reject receipt" style="width:23px;height:23px;border-radius:5px;border:1px solid rgba(255,68,68,0.35);background:rgba(255,68,68,0.08);color:#ff7777;cursor:pointer;">×</button>
+                        </span>
+                    </div>`;
+            }).join('');
+        }
+        async function approveActionReceipt(id) {
+            try {
+                const result = await T3MP3ST_API.post(`/api/approvals/${encodeURIComponent(id)}/approve`, { approvedBy: 'war-room-operator', ttlMinutes: 30 });
+                if (result?.status === 'approved') {
+                    try { addMissionLog('info', `Approval receipt approved: ${id}`); } catch (e) {}
+                    try { toast(`Receipt approved: ${id}`, 'success'); } catch (e) {}
+                } else {
+                    try { toast(`Receipt approve failed: ${result?.error || id}`, 'warning'); } catch (e) {}
+                }
+            } catch (e) {
+                try { toast('Receipt approve failed', 'error'); } catch (err) {}
+            }
+            fetchActionApprovals();
+        }
+        async function rejectActionReceipt(id) {
+            try {
+                const result = await T3MP3ST_API.post(`/api/approvals/${encodeURIComponent(id)}/reject`, { rejectedBy: 'war-room-operator' });
+                if (result?.status === 'rejected') {
+                    try { addMissionLog('info', `Approval receipt rejected: ${id}`); } catch (e) {}
+                    try { toast(`Receipt rejected: ${id}`, 'info'); } catch (e) {}
+                } else {
+                    try { toast(`Receipt reject failed: ${result?.error || id}`, 'warning'); } catch (e) {}
+                }
+            } catch (e) {
+                try { toast('Receipt reject failed', 'error'); } catch (err) {}
+            }
+            fetchActionApprovals();
+        }
         async function fetchToolApprovals() {
             try {
                 if (!T3MP3ST_API.baseUrl) return;
@@ -25875,6 +26099,7 @@ Be specific and actionable. Format as structured JSON.`;
                 try { addIntel('SCOPEGUARD', `Receipt ${approval.id} is ${approval.status}`, 'info'); } catch (e) {}
                 try { toast(`Receipt requested: ${approval.id}`, 'success'); } catch (e) {}
                 try { fetchScopeReceipts(); } catch (e) {}
+                try { fetchActionApprovals(); } catch (e) {}
             } catch (e) {
                 setOpsReady('approval', 'block', 'request failed');
                 try { addMissionLog('warning', `Approval receipt failed: ${e.message || e}`); } catch (err) {}

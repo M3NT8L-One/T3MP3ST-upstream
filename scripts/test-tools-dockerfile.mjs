@@ -3,8 +3,9 @@
  * Regression guard for the tools image's non-root runtime contract.
  *
  * Python packages install console scripts in /usr/local/bin (including httpx).
- * Go tools must therefore be built in a staging directory before installation,
- * otherwise `go install` refuses to overwrite the existing Python script.
+ * ProjectDiscovery tools are installed from release binaries so the image stays
+ * linux/amd64-buildable on arm64 hosts and never asks `go install` to overwrite
+ * that Python httpx script.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -32,16 +33,12 @@ check(
   !/export\s+GOBIN=\/usr\/local\/bin/.test(dockerfile),
 );
 check(
-  'Go binaries use a staging directory',
-  /export\s+GOBIN=\/tmp\/projectdiscovery-bin/.test(dockerfile),
+  'ProjectDiscovery tools install from release binaries, not QEMU go install',
+  /install-release-tools\.py/.test(dockerfile) && !/go install github.com\/projectdiscovery\//.test(dockerfile),
 );
 check(
-  'staged Go binaries are installed into /usr/local/bin',
-  /install\s+-m\s+0755\s+"\$GOBIN"\/\*\s+\/usr\/local\/bin\//.test(dockerfile),
-);
-check(
-  'Go staging directory is removed',
-  /rm\s+-rf\s+"\$GOBIN"/.test(dockerfile),
+  'release-tools installer is copied into the image',
+  /COPY install-release-tools\.py/.test(dockerfile),
 );
 check(
   'operator user reuses the existing Kali operator group',

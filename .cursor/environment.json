@@ -1,0 +1,16 @@
+{
+  "name": "T3MP3ST",
+  "install": "npm ci && npm run build",
+  "terminals": [
+    {
+      "name": "war-room",
+      "command": "npm run server"
+    }
+  ],
+  "ports": [
+    {
+      "name": "war-room",
+      "port": 3333
+    }
+  ]
+}

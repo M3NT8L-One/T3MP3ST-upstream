@@ -31,6 +31,14 @@ describe('redactString — URL userinfo (basic-auth) scrub', () => {
     expect(redactString('Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9')).toContain('Bearer [redacted]');
   });
 
+  it('does not redact pure hex hashes as AWS secret keys', () => {
+    const sha1 = '0123456789abcdef0123456789abcdef01234567';
+    const sha256 = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+
+    expect(redactString(`commit ${sha1}`)).toContain(sha1);
+    expect(redactString(`fingerprint ${sha256}`)).toContain(sha256);
+  });
+
   it('redacts NanoGPT sk-nano keys', () => {
     expect(redactString('NanoGPT key: sk-nano-12345678-1234-1234-1234-123456789abc'))
       .toBe('NanoGPT key: [redacted]');

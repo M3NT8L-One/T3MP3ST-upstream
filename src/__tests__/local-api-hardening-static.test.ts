@@ -18,6 +18,21 @@ function routeBlock(startMarker: string, endMarker: string): string {
 }
 
 describe('local API authorization hardening invariants', () => {
+  it('server disables Express fingerprinting and sets baseline local-app security headers', () => {
+    const hardening = sourceBlock("const app = express();", '// --- Localhost origin allow-list');
+
+    expect(hardening).toMatch(/app\.disable\(['"]x-powered-by['"]\)/);
+    expect(hardening).toContain('X-Content-Type-Options');
+    expect(hardening).toContain('X-Frame-Options');
+    expect(hardening).toContain('Referrer-Policy');
+    expect(hardening).toContain('Permissions-Policy');
+    expect(hardening).toContain('Content-Security-Policy');
+    expect(hardening).toContain('frame-ancestors');
+    expect(hardening).toContain('https://openrouter.ai');
+    expect(hardening).toContain('https://api.venice.ai');
+    expect(hardening).toContain('https://router.huggingface.co');
+  });
+
   it('server mission/general routes default to the configured LLM instead of hardcoded OpenRouter', () => {
     const resolver = routeBlock('function resolveGeneralLLMConfig(', '/**\n * Bring a planned mission UP for real');
     const missionRoute = routeBlock("app.post('/api/mission/start'", "app.get('/api/mission/report'");
@@ -86,6 +101,22 @@ describe('local API authorization hardening invariants', () => {
     expect(parser).toMatch(/countCurlUrlOperands\(args\)\s*>\s*1/);
     expect(parser).toMatch(/multiple URL operands/);
     expect(parser).toMatch(/changes the effective network destination/);
+  });
+
+  it('approval mutations sit behind the global localhost Origin/Referer guard', () => {
+    const guard = sourceBlock('const STATE_CHANGING_METHODS', 'app.use(express.json');
+    const guardIndex = serverSource.indexOf('const STATE_CHANGING_METHODS');
+    const approveIndex = serverSource.indexOf("app.post('/api/approvals/:id/approve'");
+    const rejectIndex = serverSource.indexOf("app.post('/api/approvals/:id/reject'");
+
+    expect(guard).toMatch(/new Set\(\[['"]POST['"], ['"]PUT['"], ['"]PATCH['"], ['"]DELETE['"]\]\)/);
+    expect(guard).toMatch(/req\.get\(['"]origin['"]\)/);
+    expect(guard).toMatch(/req\.get\(['"]referer['"]\)/);
+    expect(guard).toMatch(/isLoopbackOrigin\(source\)/);
+    expect(guard).toMatch(/status\(403\)\.json/);
+    expect(guardIndex).toBeGreaterThanOrEqual(0);
+    expect(approveIndex).toBeGreaterThan(guardIndex);
+    expect(rejectIndex).toBeGreaterThan(guardIndex);
   });
 
   it('Admiral live launch permits expanded targets only with explicit operator approval receipts', () => {
